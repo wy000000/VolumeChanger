@@ -16,7 +16,7 @@
 
 | 主界面 (Compose) | 桌面小部件 (Glance) |
 | :---: | :---: |
-| ![Main UI](https://via.placeholder.com/300x600?text=App+UI) | ![Widget UI](https://via.placeholder.com/400x150?text=Widget+UI) |
+| ![Main UI](https://github.com/wy000000/VolumeChanger/blob/main/volumechanger.jpg) | ![Widget UI](https://github.com/wy000000/VolumeChanger/blob/main/widget.jpg) |
 
 *(提示：此处可替换为您的实际截图)*
 
