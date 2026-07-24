@@ -11,8 +11,8 @@ android {
         applicationId = "com.wy.volumechanger"
         minSdk = 35
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -24,14 +24,16 @@ android {
         }
     }
 
-//    androidResources {
+    androidResources {
 //        // 核心优化：只保留中文和英文资源，移除第三方库自带的几十种语言
 //        localeFilters += listOf("zh", "en")
-//    }
+    }
 
     buildTypes {
         debug {
             // 启用代码压缩以验证混淆规则是否正确
+//            isMinifyEnabled = false
+//            isShrinkResources = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

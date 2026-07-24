@@ -19,9 +19,13 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 
 object DataStoreKeys {
     val INITIALIZED = booleanPreferencesKey("initialized")
+    val SERVICE_CODE = intPreferencesKey("audio_service_code")
 
     fun getVolumeKey(modeId: String, streamType: Int) =
         intPreferencesKey("config_${modeId}_$streamType")
+
+    fun getStreamToggleKey(modeId: String, streamType: Int) =
+        booleanPreferencesKey("config_${modeId}_${streamType}_enabled")
 }
 
 object WidgetPrefs {
