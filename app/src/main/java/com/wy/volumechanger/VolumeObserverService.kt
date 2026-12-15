@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -24,6 +23,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * 前台常驻音量监听服务（方案 B）。
@@ -53,11 +53,11 @@ class VolumeObserverService : Service() {
     }
 
     private fun createNotificationChannel() {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val manager = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
             "音量实时同步",
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "用于在后台实时同步桌面小部件的音量显示"
             setShowBadge(false)
@@ -82,15 +82,11 @@ class VolumeObserverService : Service() {
     private fun startNotificationForeground() {
         try {
             val notification = buildNotification()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
         } catch (e: Exception) {
             android.util.Log.e("VolumeObserverService", "startForeground failed: ${e.message}", e)
         }
@@ -111,7 +107,7 @@ class VolumeObserverService : Service() {
                 contentResolver.registerContentObserver(
                     Settings.System.CONTENT_URI,
                     true,
-                    observer
+                    observer,
                 )
             } catch (e: Exception) {
                 android.util.Log.e("VolumeObserverService", "Register ContentObserver failed: ${e.message}")
@@ -133,7 +129,7 @@ class VolumeObserverService : Service() {
                     this,
                     receiver,
                     filter,
-                    ContextCompat.RECEIVER_NOT_EXPORTED
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
             } catch (e: Exception) {
                 android.util.Log.e("VolumeObserverService", "Register receiver failed: ${e.message}")
@@ -147,7 +143,7 @@ class VolumeObserverService : Service() {
     private fun triggerWidgetUpdate() {
         pendingUpdateJob?.cancel()
         pendingUpdateJob = serviceScope.launch {
-            delay(80)
+            delay(80.milliseconds)
             try {
                 VolumeWidget.updateWidgetState(applicationContext)
             } catch (e: Exception) {

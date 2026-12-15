@@ -31,11 +31,9 @@ android {
 
     buildTypes {
         debug {
-            // 启用代码压缩以验证混淆规则是否正确
-//            isMinifyEnabled = false
-//            isShrinkResources = false
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // 开发阶段关闭代码压缩与资源裁剪，大幅提升构建速度（release 仍开启以验证混淆规则）
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
