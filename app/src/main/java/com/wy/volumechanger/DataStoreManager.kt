@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +31,9 @@ object DataStoreKeys {
 
 object WidgetPrefs {
     val GLANCE_ACTIVE_MODE_KEY = stringPreferencesKey("active_mode_id")
+    val GLANCE_MEDIA_VOLUME_PERCENT_KEY = intPreferencesKey("media_volume_percent")
+    val GLANCE_RING_VOLUME_PERCENT_KEY = intPreferencesKey("ring_volume_percent")
+    val GLANCE_UPDATE_TIME_KEY = longPreferencesKey("volume_update_time")
 
     /**
      * 从全局 DataStore 获取当前激活的模式 ID

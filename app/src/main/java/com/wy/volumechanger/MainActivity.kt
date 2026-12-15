@@ -53,10 +53,26 @@ class MainActivity : ComponentActivity() {
         val canWriteInitial = if (Build.VERSION.SDK_INT >= 23) Settings.System.canWrite(this) else true
         android.util.Log.d(PERM_TAG, "PERMISSION STATUS (ON_CREATE): $canWriteInitial")
         
-        // 异步初始化默认配置
+        // 请求通知权限（Android 13+）以展示前台服务常驻通知
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            androidx.core.app.ActivityCompat.requestPermissions(
+                this,
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                100
+            )
+        }
+
+        // 异步初始化默认配置，启动前台监听服务并更新小部件
         lifecycleScope.launch {
             try {
                 VolumeManager.initializeDefaultConfigs(this@MainActivity)
+                VolumeObserverService.startService(this@MainActivity)
+                VolumeWidget.updateWidgetState(this@MainActivity)
             } catch (e: Exception) {
                 android.util.Log.e("MainActivity", "Init failed: ${e.message}")
             }
@@ -90,24 +106,49 @@ class MainActivity : ComponentActivity() {
                 
                 // 监听模式切换或手动刷新，同步加载 DataStore 中的开关状态到本地
                 LaunchedEffect(selectedId, refreshTrigger) {
-                    if (selectedId != null) {
+                    val currentModeId = selectedId
+                    if (currentModeId != null) {
                         val prefs = context.dataStore.data.first()
                         VolumeManager.ALL_STREAMS.forEach { type ->
                             val defaultVal = type != VolumeManager.STREAM_ASSISTANT_VALUE
-                            localToggles[type] = prefs[DataStoreKeys.getStreamToggleKey(selectedId!!, type)] ?: defaultVal
+                            localToggles[type] = prefs[DataStoreKeys.getStreamToggleKey(currentModeId, type)] ?: defaultVal
                         }
                     }
                 }
                 
                 // 权限引导状态
                 var showPermissionDialog by remember { mutableStateOf(false) }
+                // 后台保活引导弹窗状态
+                var showKeepAliveDialog by remember { mutableStateOf(false) }
 
-                // 监听生命周期：当从后台恢复时，确保音量滑块显示系统最新状态
+                // 监听生命周期与系统音量变更：当音量或恢复状态改变时，更新 UI 及桌面小部件
                 val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
+                    val volumeObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+                        override fun onChange(selfChange: Boolean) {
+                            super.onChange(selfChange)
+                            refreshTrigger++
+                            scope.launch {
+                                VolumeWidget.updateWidgetState(context)
+                            }
+                        }
+                    }
+                    try {
+                        context.contentResolver.registerContentObserver(
+                            Settings.System.CONTENT_URI,
+                            true,
+                            volumeObserver
+                        )
+                    } catch (e: Exception) {
+                        android.util.Log.e("MainActivity", "Register content observer failed: ${e.message}")
+                    }
+
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                         if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                             refreshTrigger++
+                            scope.launch {
+                                VolumeWidget.updateWidgetState(context)
+                            }
                             // 每次恢复时检查权限，如果还是没权限，继续显示/保持引导
                             if (Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context)) {
                                 showPermissionDialog = true
@@ -117,13 +158,22 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                        try {
+                            context.contentResolver.unregisterContentObserver(volumeObserver)
+                        } catch (e: Exception) {}
+                    }
                 }
 
                 // 初始启动检查
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context)) {
                         showPermissionDialog = true
+                    }
+                    // 若尚未加入电池优化白名单，弹窗引导用户开启后台保活
+                    if (!KeepAliveHelper.isIgnoringBatteryOptimizations(context)) {
+                        showKeepAliveDialog = true
                     }
                 }
                 
@@ -146,6 +196,40 @@ class MainActivity : ComponentActivity() {
                         dismissButton = {
                             OutlinedButton(onClick = { showPermissionDialog = false }) {
                                 Text("稍后再说")
+                            }
+                        }
+                    )
+                }
+                
+                if (showKeepAliveDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showKeepAliveDialog = false },
+                        title = { Text("后台实时同步设置") },
+                        text = {
+                            Text(
+                                "为了在应用不在后台时也能实时响应物理音量键并同步小部件，请在 HyperOS 中完成以下设置：\n\n" +
+                                    "1. 开启「自启动」\n" +
+                                    "2. 省电策略设为「无限制」\n" +
+                                    "3. 在最近任务中锁定本应用"
+                            )
+                        },
+                        confirmButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    KeepAliveHelper.openAutostartSettings(context)
+                                }) {
+                                    Text("开启自启动")
+                                }
+                                Button(onClick = {
+                                    KeepAliveHelper.requestIgnoreBatteryOptimization(context)
+                                }) {
+                                    Text("电池无限制")
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            OutlinedButton(onClick = { showKeepAliveDialog = false }) {
+                                Text("知道了")
                             }
                         }
                     )
@@ -180,6 +264,18 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             )
+
+                            // 后台同步设置入口
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(onClick = { showKeepAliveDialog = true }) {
+                                    Text("后台同步设置", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                             
                             Spacer(modifier = Modifier.height(16.dp))
                             
@@ -210,8 +306,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onCancel = {
                                     scope.launch {
-                                        if (selectedId != null) {
-                                            VolumeManager.applyVolumeConfig(context, selectedId!!)
+                                        val currentModeId = selectedId
+                                        if (currentModeId != null) {
+                                            VolumeManager.applyVolumeConfig(context, currentModeId)
                                             refreshTrigger++
                                         }
                                     }
@@ -471,6 +568,11 @@ fun VolumeItem(
                 currentVolume, 
                 0
             )
+            // 同步刷新桌面小部件上的音量显示
+            scope.launch {
+                val activeMode = selectedId ?: "sun"
+                VolumeWidget.updateWidgetState(context, activeMode)
+            }
         }
     )
 }

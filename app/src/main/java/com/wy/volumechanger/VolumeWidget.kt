@@ -2,6 +2,12 @@ package com.wy.volumechanger
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.media.AudioManager
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -59,11 +65,30 @@ class VolumeWidget : GlanceAppWidget() {
         provideContent {
             // currentState<Preferences>() 获取当前小部件实例的 DataStore 偏好设置状态
             val prefs = currentState<Preferences>()
-            // 从偏好设置中读取当前选中的音量模式 ID
             val selectedId = prefs[WidgetPrefs.GLANCE_ACTIVE_MODE_KEY]
-            android.util.Log.d("VolumeWidget", "provideGlance currentState: $selectedId")
-            // 根据选中的模式 ID 渲染小部件 UI
-            WidgetContent(selectedId)
+
+            // 安全读取媒体音量与铃音音量比例
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+            val mediaPercent = try {
+                val cur = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                val max = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                if (max > 0) (cur * 100 / max) else (prefs[WidgetPrefs.GLANCE_MEDIA_VOLUME_PERCENT_KEY] ?: 0)
+            } catch (_: Exception) {
+                prefs[WidgetPrefs.GLANCE_MEDIA_VOLUME_PERCENT_KEY] ?: 0
+            }
+
+            val ringPercent = try {
+                val cur = audioManager?.getStreamVolume(AudioManager.STREAM_RING) ?: 0
+                val max = audioManager?.getStreamMaxVolume(AudioManager.STREAM_RING) ?: 15
+                if (max > 0) (cur * 100 / max) else (prefs[WidgetPrefs.GLANCE_RING_VOLUME_PERCENT_KEY] ?: 0)
+            } catch (_: Exception) {
+                prefs[WidgetPrefs.GLANCE_RING_VOLUME_PERCENT_KEY] ?: 0
+            }
+
+            android.util.Log.d("VolumeWidget", "provideGlance currentState: mode=$selectedId, media=$mediaPercent%, ring=$ringPercent%")
+            // 根据选中的模式 ID 及当前音量百分比渲染小部件 UI
+            WidgetContent(selectedId = selectedId, mediaPercent = mediaPercent, ringPercent = ringPercent)
         }
     }
 
@@ -71,9 +96,11 @@ class VolumeWidget : GlanceAppWidget() {
      * 小部件的主内容布局，使用横向排列（Row）展示所有按钮。
      *
      * @param selectedId 当前选中的音量模式 ID，用于高亮显示对应按钮；为 null 时无按钮高亮
+     * @param mediaPercent 当前媒体音量百分比 (0-100)
+     * @param ringPercent 当前铃音音量百分比 (0-100)
      */
     @Composable
-    internal fun WidgetContent(selectedId: String? = null) {
+    internal fun WidgetContent(selectedId: String? = null, mediaPercent: Int = 0, ringPercent: Int = 0) {
         // Row 布局：将所有按钮水平排列，背景为半透明黑色
         Row(
             modifier = GlanceModifier
@@ -82,8 +109,8 @@ class VolumeWidget : GlanceAppWidget() {
             verticalAlignment = Alignment.CenterVertically,   // 垂直居中对齐
             horizontalAlignment = Alignment.CenterHorizontally // 水平居中对齐
         ) {
-            // 打开主应用的按钮（音量图标）
-            OpenAppButton()
+            // 打开主应用的按钮（双横 Bar 音量指示器）
+            OpenAppButton(mediaPercent = mediaPercent, ringPercent = ringPercent)
             // 四个音量模式按钮，每个按钮传入唯一 ID、图标资源、描述和选中状态
             WidgetButton(id = "sun", resId = R.mipmap.sun, contentDescription = "高音", isSelected = selectedId == "sun")
             WidgetButton(id = "star", resId = R.mipmap.star, contentDescription = "中音", isSelected = selectedId == "star")
@@ -144,14 +171,26 @@ class VolumeWidget : GlanceAppWidget() {
 
     /**
      * 打开主应用按钮组件。
-     * 显示音量图标（volume.png），点击后启动 MainActivity。
+     * 显示包含媒体音量与铃音音量双横 Bar 比例指示图，点击后启动 MainActivity。
+     *
+     * @param mediaPercent 媒体音量百分比 (0 - 100)
+     * @param ringPercent 铃音音量百分比 (0 - 100)
      */
     @Composable
-    internal fun OpenAppButton() {
+    internal fun OpenAppButton(mediaPercent: Int = 0, ringPercent: Int = 0) {
         // 获取 Glance 小部件的上下文环境
         val context = androidx.glance.LocalContext.current
         // 创建跳转到 MainActivity 的 Intent
         val intent = Intent(context, MainActivity::class.java)
+
+        // 动态生成媒体与铃音双横 Bar 百分比 Bitmap，附带安全容错
+        val imageProvider = try {
+            val bitmap = createVolumeBarsBitmap(mediaPercent, ringPercent)
+            ImageProvider(bitmap)
+        } catch (e: Exception) {
+            android.util.Log.e("VolumeWidget", "createVolumeBarsBitmap failed: ${e.message}")
+            ImageProvider(R.mipmap.volume)
+        }
 
         Box(
             modifier = GlanceModifier
@@ -163,37 +202,130 @@ class VolumeWidget : GlanceAppWidget() {
         ) {
             Box(
                 modifier = GlanceModifier
-                    .fillMaxSize()
-                ,
+                    .fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
                 Image(
-                    provider = ImageProvider(R.mipmap.volume), // 音量图标
-                    contentDescription = "Open App",
-                    modifier = GlanceModifier.size(42.dp)
+                    provider = imageProvider, // 动态双横 Bar 音量指示器（兜底使用 volume 资源）
+                    contentDescription = "Open App (媒体 $mediaPercent%, 铃声 $ringPercent%)",
+                    modifier = GlanceModifier.size(48.dp)
                 )
             }
         }
     }
 
+    /**
+     * 动态绘制带媒体与铃声双横 Bar 进度条和居中百分比文字的 Bitmap。
+     *
+     * @param mediaPercent 媒体音量百分比 (0 - 100)
+     * @param ringPercent 铃音音量百分比 (0 - 100)
+     * @return 绘制好的 Bitmap 对象
+     */
+    private fun createVolumeBarsBitmap(mediaPercent: Int, ringPercent: Int): Bitmap {
+        val width = 160
+        val height = 160
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val safeMedia = mediaPercent.coerceIn(0, 100)
+        val safeRing = ringPercent.coerceIn(0, 100)
+
+        val left = 6f
+        val right = 154f
+        val totalWidth = right - left
+        val cornerRadius = 10f
+
+        // 1. 绘制媒体音量横 Bar (上 Bar)
+        val mediaTrackRect = RectF(left, 16f, right, 68f)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = android.graphics.Color.argb(70, 255, 255, 255)
+        }
+        canvas.drawRoundRect(mediaTrackRect, cornerRadius, cornerRadius, bgPaint)
+
+        if (safeMedia > 0) {
+            val fillRight = left + (totalWidth * safeMedia / 100f)
+            val mediaFillRect = RectF(left, 16f, fillRight.coerceAtLeast(left + 8f), 68f)
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = android.graphics.Color.argb(200, 255, 255, 255)
+            }
+            canvas.drawRoundRect(mediaFillRect, cornerRadius, cornerRadius, fillPaint)
+        }
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 25f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            setShadowLayer(4f, 0f, 1f, android.graphics.Color.BLACK)
+        }
+
+        val mediaMetrics = textPaint.fontMetrics
+        val mediaCenterY = 42f - (mediaMetrics.ascent + mediaMetrics.descent) / 2f
+        canvas.drawText("媒体 $safeMedia%", width / 2f, mediaCenterY, textPaint)
+
+        // 2. 绘制铃音音量横 Bar (下 Bar)
+        val ringTrackRect = RectF(left, 92f, right, 144f)
+        canvas.drawRoundRect(ringTrackRect, cornerRadius, cornerRadius, bgPaint)
+
+        if (safeRing > 0) {
+            val fillRight = left + (totalWidth * safeRing / 100f)
+            val ringFillRect = RectF(left, 92f, fillRight.coerceAtLeast(left + 8f), 144f)
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = android.graphics.Color.argb(200, 255, 255, 255)
+            }
+            canvas.drawRoundRect(ringFillRect, cornerRadius, cornerRadius, fillPaint)
+        }
+
+        val ringMetrics = textPaint.fontMetrics
+        val ringCenterY = 118f - (ringMetrics.ascent + ringMetrics.descent) / 2f
+        canvas.drawText("铃声 $safeRing%", width / 2f, ringCenterY, textPaint)
+
+        return bitmap
+    }
+
     companion object {
         /**
-         * 供外部（如 MainActivity）调用，用于同步更新所有小部件的状态并刷新 UI。
+         * 供外部调用，同步更新所有小部件的 DataStore 状态（模式与媒体、铃音音量百分比）并刷新 UI。
          */
-        suspend fun updateWidgetState(context: Context, selectedId: String) {
-            val manager = GlanceAppWidgetManager(context)
-            manager.getGlanceIds(VolumeWidget::class.java).forEach { id ->
-                updateAppWidgetState<Preferences>(
-                    context = context,
-                    definition = PreferencesGlanceStateDefinition,
-                    glanceId = id
-                ) { prefs ->
-                    prefs.toMutablePreferences().apply {
-                        this[WidgetPrefs.GLANCE_ACTIVE_MODE_KEY] = selectedId
+        suspend fun updateWidgetState(context: Context, selectedId: String? = null) {
+            try {
+                val manager = GlanceAppWidgetManager(context)
+                val glanceIds = manager.getGlanceIds(VolumeWidget::class.java)
+                if (glanceIds.isEmpty()) return
+
+                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                
+                val currentMediaVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                val maxMediaVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                val mediaPercent = if (maxMediaVol > 0) (currentMediaVol * 100 / maxMediaVol) else 0
+
+                val currentRingVol = audioManager?.getStreamVolume(AudioManager.STREAM_RING) ?: 0
+                val maxRingVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_RING) ?: 15
+                val ringPercent = if (maxRingVol > 0) (currentRingVol * 100 / maxRingVol) else 0
+
+                glanceIds.forEach { id ->
+                    updateAppWidgetState<Preferences>(
+                        context = context,
+                        definition = PreferencesGlanceStateDefinition,
+                        glanceId = id
+                    ) { prefs ->
+                        prefs.toMutablePreferences().apply {
+                            if (selectedId != null) {
+                                this[WidgetPrefs.GLANCE_ACTIVE_MODE_KEY] = selectedId
+                            }
+                            this[WidgetPrefs.GLANCE_MEDIA_VOLUME_PERCENT_KEY] = mediaPercent
+                            this[WidgetPrefs.GLANCE_RING_VOLUME_PERCENT_KEY] = ringPercent
+                            this[WidgetPrefs.GLANCE_UPDATE_TIME_KEY] = System.currentTimeMillis()
+                        }
                     }
                 }
+                VolumeWidget().updateAll(context)
+            } catch (e: Exception) {
+                android.util.Log.e("VolumeWidget", "updateWidgetState error: ${e.message}", e)
             }
-            VolumeWidget().updateAll(context)
         }
     }
 }
@@ -234,6 +366,9 @@ class UpdateSelectedButtonAction : ActionCallback {
 
         // 2. 将选中的模式 ID 持久化保存到 WidgetPrefs（DataStore）
         WidgetPrefs.setActiveModeId(context, selectedId)
+
+        // 稍作延迟，确保系统音量调整动作在 AudioManager 中已处理生效
+        kotlinx.coroutines.delay(100)
 
         // 3. 更新所有小部件实例的 DataStore 状态，并刷新 UI
         VolumeWidget.updateWidgetState(context, selectedId)
