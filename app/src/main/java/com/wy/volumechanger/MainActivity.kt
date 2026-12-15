@@ -149,9 +149,15 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 VolumeWidget.updateWidgetState(context)
                             }
-                            // 每次恢复时检查权限，如果还是没权限，继续显示/保持引导
+                            // 仅在首次打开且缺少权限时弹窗引导，不再每次恢复都重复弹出
                             if (Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context)) {
-                                showPermissionDialog = true
+                                scope.launch {
+                                    val prefs = context.dataStore.data.first()
+                                    if (prefs[DataStoreKeys.WRITE_SETTINGS_GUIDE_SHOWN] != true) {
+                                        showPermissionDialog = true
+                                        context.dataStore.edit { it[DataStoreKeys.WRITE_SETTINGS_GUIDE_SHOWN] = true }
+                                    }
+                                }
                             } else {
                                 showPermissionDialog = false
                             }
@@ -166,14 +172,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // 初始启动检查
+                // 初始启动检查（所有引导弹窗仅自动展示一次，之后可通过对应入口手动打开）
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context)) {
-                        showPermissionDialog = true
+                        val prefs = context.dataStore.data.first()
+                        if (prefs[DataStoreKeys.WRITE_SETTINGS_GUIDE_SHOWN] != true) {
+                            showPermissionDialog = true
+                            context.dataStore.edit { it[DataStoreKeys.WRITE_SETTINGS_GUIDE_SHOWN] = true }
+                        }
                     }
-                    // 若尚未加入电池优化白名单，弹窗引导用户开启后台保活
+                    // 若尚未加入电池优化白名单，仅首次弹窗引导后台保活（之后可通过「后台同步设置」手动打开）
                     if (!KeepAliveHelper.isIgnoringBatteryOptimizations(context)) {
-                        showKeepAliveDialog = true
+                        val prefs = context.dataStore.data.first()
+                        if (prefs[WidgetPrefs.KEEP_ALIVE_GUIDE_SHOWN] != true) {
+                            showKeepAliveDialog = true
+                            context.dataStore.edit { it[WidgetPrefs.KEEP_ALIVE_GUIDE_SHOWN] = true }
+                        }
                     }
                 }
                 

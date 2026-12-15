@@ -21,6 +21,7 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 object DataStoreKeys {
     val INITIALIZED = booleanPreferencesKey("initialized")
     val SERVICE_CODE = intPreferencesKey("audio_service_code")
+    val WRITE_SETTINGS_GUIDE_SHOWN = booleanPreferencesKey("write_settings_guide_shown")
 
     fun getVolumeKey(modeId: String, streamType: Int) =
         intPreferencesKey("config_${modeId}_$streamType")
@@ -34,6 +35,7 @@ object WidgetPrefs {
     val GLANCE_MEDIA_VOLUME_PERCENT_KEY = intPreferencesKey("media_volume_percent")
     val GLANCE_RING_VOLUME_PERCENT_KEY = intPreferencesKey("ring_volume_percent")
     val GLANCE_UPDATE_TIME_KEY = longPreferencesKey("volume_update_time")
+    val KEEP_ALIVE_GUIDE_SHOWN = booleanPreferencesKey("keep_alive_guide_shown")
 
     /**
      * 从全局 DataStore 获取当前激活的模式 ID
