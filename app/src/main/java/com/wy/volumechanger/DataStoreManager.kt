@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.map
 private const val DATASTORE_FILE_NAME = "shared_volume_settings"
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
-    name = DATASTORE_FILE_NAME
+    name = DATASTORE_FILE_NAME,
 )
 
 object DataStoreKeys {
@@ -35,7 +35,6 @@ object WidgetPrefs {
     val GLANCE_MEDIA_VOLUME_PERCENT_KEY = intPreferencesKey("media_volume_percent")
     val GLANCE_RING_VOLUME_PERCENT_KEY = intPreferencesKey("ring_volume_percent")
     val GLANCE_UPDATE_TIME_KEY = longPreferencesKey("volume_update_time")
-    val KEEP_ALIVE_GUIDE_SHOWN = booleanPreferencesKey("keep_alive_guide_shown")
 
     /**
      * 从全局 DataStore 获取当前激活的模式 ID

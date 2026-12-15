@@ -3,8 +3,6 @@ package com.wy.volumechanger
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -13,26 +11,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.lifecycleScope
 import com.wy.volumechanger.ui.theme.VolumeChangerTheme
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val VOLUME_ITEM_PADDING_HORIZONTAL = 8.dp
@@ -44,26 +46,25 @@ private val VOLUME_ITEM_PADDING_VERTICAL = 4.dp
  */
 class MainActivity : ComponentActivity() {
 
-    private val PERM_TAG = "VolChanger_Perm"
+    private val permTag = "VolChanger_Perm"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
         // 启动时立即打印权限状态
-        val canWriteInitial = if (Build.VERSION.SDK_INT >= 23) Settings.System.canWrite(this) else true
-        android.util.Log.d(PERM_TAG, "PERMISSION STATUS (ON_CREATE): $canWriteInitial")
+        val canWriteInitial = Settings.System.canWrite(this)
+        android.util.Log.d(permTag, "PERMISSION STATUS (ON_CREATE): $canWriteInitial")
         
         // 请求通知权限（Android 13+）以展示前台服务常驻通知
-        if (Build.VERSION.SDK_INT >= 33 &&
-            androidx.core.content.ContextCompat.checkSelfPermission(
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
                 this,
-                android.Manifest.permission.POST_NOTIFICATIONS
+                android.Manifest.permission.POST_NOTIFICATIONS,
             ) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             androidx.core.app.ActivityCompat.requestPermissions(
                 this,
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                100
+                100,
             )
         }
 
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity() {
                 }
                 
                 // refreshTrigger: 用于强制刷新音量滑块 UI 的计数器。
-                var refreshTrigger by remember { mutableStateOf(0) }
+                var refreshTrigger by remember { mutableIntStateOf(0) }
                 
                 // 本地维护的开关状态，仅在点击“应用”时持久化
                 val localToggles = remember { mutableStateMapOf<Int, Boolean>() }
@@ -117,9 +118,10 @@ class MainActivity : ComponentActivity() {
                 }
                 
                 // 权限引导状态
-                var showPermissionDialog by remember { mutableStateOf(false) }
+                var showPermissionDialog by remember { mutableStateOf(value = false) }
                 // 后台保活引导弹窗状态
-                var showKeepAliveDialog by remember { mutableStateOf(false) }
+                var showKeepAliveDialog by remember { mutableStateOf(value = false) }
+                val autostartFocusRequester = remember { FocusRequester() }
 
                 // 监听生命周期与系统音量变更：当音量或恢复状态改变时，更新 UI 及桌面小部件
                 val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -137,7 +139,7 @@ class MainActivity : ComponentActivity() {
                         context.contentResolver.registerContentObserver(
                             Settings.System.CONTENT_URI,
                             true,
-                            volumeObserver
+                            volumeObserver,
                         )
                     } catch (e: Exception) {
                         android.util.Log.e("MainActivity", "Register content observer failed: ${e.message}")
@@ -149,8 +151,12 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 VolumeWidget.updateWidgetState(context)
                             }
+                            // 每次恢复时检查自启动权限，未开启则弹窗引导
+                            if (KeepAliveHelper.isAutoStartEnabled(context) != true) {
+                                showKeepAliveDialog = true
+                            }
                             // 仅在首次打开且缺少权限时弹窗引导，不再每次恢复都重复弹出
-                            if (Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context)) {
+                            if (!Settings.System.canWrite(context)) {
                                 scope.launch {
                                     val prefs = context.dataStore.data.first()
                                     if (prefs[DataStoreKeys.WRITE_SETTINGS_GUIDE_SHOWN] != true) {
@@ -168,26 +174,22 @@ class MainActivity : ComponentActivity() {
                         lifecycleOwner.lifecycle.removeObserver(observer)
                         try {
                             context.contentResolver.unregisterContentObserver(volumeObserver)
-                        } catch (e: Exception) {}
+                        } catch (_: Exception) {}
                     }
                 }
 
                 // 初始启动检查（所有引导弹窗仅自动展示一次，之后可通过对应入口手动打开）
                 LaunchedEffect(Unit) {
-                    if (Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context)) {
+                    if (!Settings.System.canWrite(context)) {
                         val prefs = context.dataStore.data.first()
                         if (prefs[DataStoreKeys.WRITE_SETTINGS_GUIDE_SHOWN] != true) {
                             showPermissionDialog = true
                             context.dataStore.edit { it[DataStoreKeys.WRITE_SETTINGS_GUIDE_SHOWN] = true }
                         }
                     }
-                    // 若尚未加入电池优化白名单，仅首次弹窗引导后台保活（之后可通过「后台同步设置」手动打开）
-                    if (!KeepAliveHelper.isIgnoringBatteryOptimizations(context)) {
-                        val prefs = context.dataStore.data.first()
-                        if (prefs[WidgetPrefs.KEEP_ALIVE_GUIDE_SHOWN] != true) {
-                            showKeepAliveDialog = true
-                            context.dataStore.edit { it[WidgetPrefs.KEEP_ALIVE_GUIDE_SHOWN] = true }
-                        }
+                    // 每次启动检查 HyperOS / MIUI 自启动权限，未开启则弹窗引导
+                    if (KeepAliveHelper.isAutoStartEnabled(context) != true) {
+                        showKeepAliveDialog = true
                     }
                 }
                 
@@ -195,11 +197,16 @@ class MainActivity : ComponentActivity() {
                     AlertDialog(
                         onDismissRequest = { showPermissionDialog = false },
                         title = { Text("权限申请") },
-                        text = { Text("为了控制语音助手音量，应用需要「修改系统设置」权限。\n\n如果在跳转后的列表中找不到该项，请前往：系统设置 -> 应用设置 -> 授权管理 -> 权限管理 -> 音量管家 -> 其他权限 -> 修改系统设置。") },
+                        text = {
+                            Text(
+                                "为了控制语音助手音量，应用需要「修改系统设置」权限。\n\n" +
+                                    "如果在跳转后的列表中找不到该项，请前往：系统设置 -> 应用设置 -> 授权管理 -> 权限管理 -> 音量管家 -> 其他权限 -> 修改系统设置。"
+                            )
+                        },
                         confirmButton = {
                             Button(onClick = {
                                 val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
+                                    data = "package:${context.packageName}".toUri()
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
                                 context.startActivity(intent)
@@ -216,25 +223,40 @@ class MainActivity : ComponentActivity() {
                 }
                 
                 if (showKeepAliveDialog) {
+                    LaunchedEffect(Unit) {
+                        try {
+                            autostartFocusRequester.requestFocus()
+                        } catch (_: Exception) {}
+                    }
                     AlertDialog(
                         onDismissRequest = { showKeepAliveDialog = false },
                         title = { Text("后台实时同步设置") },
                         text = {
                             Text(
-                                "为了在应用不在后台时也能实时响应物理音量键并同步小部件，请在 HyperOS 中完成以下设置：\n\n" +
-                                    "1. 开启「自启动」\n" +
-                                    "2. 省电策略设为「无限制」\n" +
-                                    "3. 在最近任务中锁定本应用"
+                                buildAnnotatedString {
+                                    append("为了在应用不在后台时也能实时响应物理音量键并同步小部件，请开启")
+                                    withStyle(SpanStyle(color = Color(0xFFE53935), fontWeight = FontWeight.Bold)) {
+                                        append("自启动权限")
+                                    }
+                                    append("：")
+                                    append("\n\n")
+                                    append("1. 开启「自启动」\n")
+                                    append("2. 省电策略设为「无限制」\n")
+                                    append("3. 在最近任务中锁定本应用")
+                                }
                             )
                         },
                         confirmButton = {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    KeepAliveHelper.openAutostartSettings(context)
-                                }) {
+                                OutlinedButton(
+                                    onClick = {
+                                        KeepAliveHelper.openAutostartSettings(context)
+                                    },
+                                    modifier = Modifier.focusRequester(autostartFocusRequester)
+                                ) {
                                     Text("开启自启动")
                                 }
-                                Button(onClick = {
+                                OutlinedButton(onClick = {
                                     KeepAliveHelper.requestIgnoreBatteryOptimization(context)
                                 }) {
                                     Text("电池无限制")
@@ -262,22 +284,19 @@ class MainActivity : ComponentActivity() {
                             // 权限状态日志 (仅 Logcat 记录)
                             LaunchedEffect(Unit) {
                                 val canWrite = Settings.System.canWrite(context)
-                                android.util.Log.d(PERM_TAG, "PERMISSION STATUS (COMPOSE): $canWrite")
+                                android.util.Log.d(permTag, "PERMISSION STATUS (COMPOSE): $canWrite")
                             }
                             
                             // 2. 顶部的快捷功能按钮行（模仿桌面小部件）
-                            VolumeControlRow(
-                                selectedId = selectedId,
-                                onSelectedIdChange = { id ->
-                                    scope.launch {
-                                        VolumeManager.applyVolumeConfig(context, id)
-                                        WidgetPrefs.setActiveModeId(context, id)
-                                        VolumeWidget.updateWidgetState(context, id)
-                                        selectedId = id
-                                        refreshTrigger++
-                                    }
+                            VolumeControlRow(selectedId = selectedId) { id ->
+                                scope.launch {
+                                    VolumeManager.applyVolumeConfig(context, id)
+                                    WidgetPrefs.setActiveModeId(context, id)
+                                    VolumeWidget.updateWidgetState(context, id)
+                                    selectedId = id
+                                    refreshTrigger++
                                 }
-                            )
+                            }
 
                             // 后台同步设置入口
                             Row(
@@ -318,16 +337,15 @@ class MainActivity : ComponentActivity() {
                                         Toast.makeText(context, "已切换至模式: sun", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                onCancel = {
-                                    scope.launch {
-                                        val currentModeId = selectedId
-                                        if (currentModeId != null) {
-                                            VolumeManager.applyVolumeConfig(context, currentModeId)
-                                            refreshTrigger++
-                                        }
+                            ) {
+                                scope.launch {
+                                    val currentModeId = selectedId
+                                    if (currentModeId != null) {
+                                        VolumeManager.applyVolumeConfig(context, currentModeId)
+                                        refreshTrigger++
                                     }
                                 }
-                            )
+                            }
                             
                             // 底部留白间距，使 UI 更加疏朗
                             Spacer(modifier = Modifier.height(24.dp))
@@ -339,8 +357,8 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(Color.Black.copy(alpha = 0.6f))
-                                    .clickable(enabled = true, onClick = {}), // 拦截点击
-                                contentAlignment = Alignment.Center
+                                    .clickable(enabled = true) {}, // 拦截点击
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     CircularProgressIndicator(color = Color.White)
@@ -370,7 +388,7 @@ fun BottomActionButtons(
     localToggles: Map<Int, Boolean>,
     onExit: () -> Unit,
     onPreset: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -380,7 +398,7 @@ fun BottomActionButtons(
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         // 取消按钮：恢复当前选中模式的旧配置
         OutlinedButton(
@@ -455,7 +473,7 @@ fun VolumeList(refreshTrigger: Int, selectedId: String?, localToggles: MutableMa
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 16.dp),
     ) {
         streams.forEach { stream ->
             if (isPreview) {
@@ -477,8 +495,8 @@ data class StreamInfo(val name: String, val type: Int)
 
 @Composable
 fun MockVolumeItem(stream: StreamInfo) {
-    var currentVolume by remember { mutableStateOf(5) }
-    var isEnabled by remember { mutableStateOf(true) }
+    var currentVolume by remember { mutableIntStateOf(5) }
+    var isEnabled by remember { mutableStateOf(value = true) }
     val maxVolume = 15
     
     val modifier = Modifier
@@ -491,9 +509,8 @@ fun MockVolumeItem(stream: StreamInfo) {
         isEnabled = isEnabled,
         modifier = modifier,
         onToggleChange = { isEnabled = it },
-        onVolumeChange = { currentVolume = it.toInt() },
-        onValueChangeFinished = {}
-    )
+        onVolumeChange = { currentVolume = it.toInt() }
+    ) {}
 }
 /**
  * 真实的音量控制单项。
@@ -511,7 +528,7 @@ fun VolumeItem(
     
     // 维护当前通道的音量值状态
     var currentVolume by remember {
-        mutableStateOf(audioManager.getStreamVolume(stream.type))
+        mutableIntStateOf(audioManager.getStreamVolume(stream.type))
     }
     val maxVolume = remember { audioManager.getStreamMaxVolume(stream.type) }
 
@@ -541,7 +558,7 @@ fun VolumeItem(
         .padding(horizontal = 8.dp, vertical = 4.dp)
 
     // 语音助手如果探测失败，禁止调节
-    val sliderEnabled = isEnabled && !(stream.type == VolumeManager.STREAM_ASSISTANT_VALUE && VolumeManager.AUDIO_TRANSACTION_CODE == -2)
+    val sliderEnabled = isEnabled && !((stream.type == VolumeManager.STREAM_ASSISTANT_VALUE) && (VolumeManager.AUDIO_TRANSACTION_CODE == -2))
 
     VolumeItemContent(
         name = stream.name,
@@ -551,13 +568,13 @@ fun VolumeItem(
         modifier = modifier,
         sliderEnabled = sliderEnabled,
         onToggleChange = { newValue ->
-            if (stream.type == VolumeManager.STREAM_ASSISTANT_VALUE && newValue) {
+            if ((stream.type == VolumeManager.STREAM_ASSISTANT_VALUE) && newValue) {
                 // 开启语音助手时按需触发探测
                 scope.launch {
                     val prefs = context.dataStore.data.first()
                     val savedCode = prefs[DataStoreKeys.SERVICE_CODE]
                     
-                    if (savedCode == null || savedCode == -2) {
+                    if ((savedCode == null) || (savedCode == -2)) {
                         VolumeManager.performAssistantDiscovery(context)
                         // 探测结束后，检查结果是否成功
                         val finalCode = VolumeManager.AUDIO_TRANSACTION_CODE
@@ -634,7 +651,7 @@ fun VolumeItemContent(
             }
             
             // 右侧：数值百分比
-            val percentage = if (maxVolume > 0) (currentVolume * 100 / maxVolume) else 0
+            val percentage = if (maxVolume > 0) ((currentVolume * 100) / maxVolume) else 0
             Text(
                 text = "$currentVolume / $maxVolume ($percentage%)", 
                 style = MaterialTheme.typography.bodySmall,
@@ -664,8 +681,7 @@ fun VolumeControlRow(selectedId: String?, onSelectedIdChange: (String) -> Unit) 
         modifier = Modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.5f))
-            .padding(horizontal = 16.dp, vertical = 2.dp)
-        ,
+            .padding(horizontal = 16.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -727,7 +743,7 @@ fun VolumeControlPreview() {
     VolumeChangerTheme {
         Column {
             Spacer(modifier = Modifier.height(16.dp))
-            VolumeControlRow(selectedId = "sun", onSelectedIdChange = {})
+            VolumeControlRow(selectedId = "sun") {}
             Spacer(modifier = Modifier.height(16.dp))
             VolumeList(refreshTrigger = 0, selectedId = "sun", localToggles = localToggles)
             Spacer(modifier = Modifier.height(16.dp))
