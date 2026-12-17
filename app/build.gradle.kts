@@ -1,3 +1,5 @@
+@file:Suppress("UnstableApiUsage")
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -16,17 +18,16 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // 仅保留 arm64-v8a 以最小化 APK 体积。如果需要在模拟器运行，请添加 "x86_64"
+        // 仅保留 arm64-v8a 以最小化 APK 体积
         ndk {
+            abiFilters.clear()
             abiFilters.add("arm64-v8a")
-            abiFilters.add("x86_64")
-            abiFilters.add("armeabi-v7a")
         }
     }
 
     androidResources {
-//        // 核心优化：只保留中文和英文资源，移除第三方库自带的几十种语言
-//        localeFilters += listOf("zh", "en")
+        // 核心优化：只保留中文和英文资源，移除第三方库自带的几十种无用语言资源
+        localeFilters += listOf("zh", "en")
     }
 
     buildTypes {
@@ -49,6 +50,8 @@ android {
                 "proguard-rules.pro"
             )
             testProguardFiles("proguard-rules.pro")
+            // 使用 debug 签名以便生成可以直接安装的 release APK
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
